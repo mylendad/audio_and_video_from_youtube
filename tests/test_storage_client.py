@@ -28,7 +28,7 @@ def storage_config(monkeypatch, tmp_path):
     monkeypatch.setattr(storage_client_module, "STORAGE_PASSWORD", None)
     monkeypatch.setattr(storage_client_module, "STORAGE_PRIVATE_KEY_PATH", "/tmp/id_ed25519")
     monkeypatch.setattr(storage_client_module, "STORAGE_KNOWN_HOSTS", str(known_hosts))
-    monkeypatch.setattr(storage_client_module, "STORAGE_PATH", "/var/www/html/downloads/")
+    monkeypatch.setattr(storage_client_module, "STORAGE_PATH", "/downloads")
     monkeypatch.setattr(storage_client_module, "STORAGE_PUBLIC_URL_PREFIX", "http://45.197.133.108/downloads/")
     return known_hosts
 
@@ -117,4 +117,4 @@ async def test_upload_file_passes_known_hosts(storage_config, tmp_path, mocker):
     assert conn_opts["known_hosts"] == str(storage_config)
     assert conn_opts["known_hosts"] is not None
     assert conn_opts["client_keys"] == ["/tmp/id_ed25519"]
-    sftp.put.assert_called_once_with(str(local_file), "/var/www/html/downloads/video.mp4")
+    sftp.put.assert_called_once_with(str(local_file), "/downloads/video.mp4")

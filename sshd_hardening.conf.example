@@ -1,0 +1,44 @@
+# Предложение по глобальному harden'у sshd на сервере хранилища (45.197.133.108).
+#
+# НЕ применять автоматически. Сначала прочитай и убедись, что не потеряешь доступ.
+#
+# Почему drop-in, а не правка sshd_config: на Ubuntu строка
+#   Include /etc/ssh/sshd_config.d/*.conf
+# стоит в начале /etc/ssh/sshd_config, а для большинства параметров sshd
+# действует правило "первое полученное значение выигрывает". Имя 00-* гарантирует,
+# что значения этого файла читаются раньше 50-cloud-init.conf и основного конфига.
+# Правила для пользователя storage лежат отдельно: 60-storage-sftp.conf.
+#
+# Применение:
+#   install -m 0644 sshd_hardening.conf.example /etc/ssh/sshd_config.d/00-hardening.conf
+#   sshd -t && systemctl reload ssh      # НЕ закрывая текущую сессию
+#
+# Откат (если всё-таки отрезало себя):
+#   rm /etc/ssh/sshd_config.d/00-hardening.conf && systemctl reload ssh
+#   либо через консоль провайдера / rescue-режим.
+#
+# Риск: PasswordAuthentication no отключает вход по паролю ДЛЯ ВСЕХ пользователей,
+# включая root и ubuntu. Если ключа у тебя нет — оставь PasswordAuthentication yes
+# до того, как зальёшь свой ключ и проверишь вход из второй сессии.
+
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+
+# root по ключу можно, по паролю — нет
+PermitRootLogin prohibit-password
+
+PubkeyAuthentication yes
+
+X11Forwarding no
+AllowAgentForwarding no
+
+# Брутфорс: 3 попытки на соединение
+MaxAuthTries 3
+MaxSessions 10
+
+# Рвём соединение, которое не отвечает 5 минут (два интервала по 300 с).
+# Уменьши, если мешает долгой работе через ssh.
+LoginGraceTime 30
+ClientAliveInterval 300
+ClientAliveCountMax 2
