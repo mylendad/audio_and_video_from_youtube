@@ -37,8 +37,19 @@ set -euo pipefail
 SFTP_USER=storage
 SFTP_HOME=/srv/sftp
 UPLOAD_DIR="$SFTP_HOME/downloads"
+# Путь к каталогу загрузок, видимый ВНУТРИ chroot. Из него формируется
+# ForceCommand, и именно его бот указывает в STORAGE_PATH.
+CHROOT_UPLOADS="/downloads"
+# Путь, который бот подставит в публичную ссылку. Меняется, если у storage
+# появится домен:  PUBLIC_URL=https://files.example.com/downloads/
+PUBLIC_URL=${PUBLIC_URL:-http://45.197.133.108/downloads/}
+# Подсказка в финальном отчёте: путь к приватному ключу бота на его хосте.
+# Тильда экранирована, иначе bash развернёт её в $HOME того хоста, где запущен
+# скрипт, а нужен путь на хосте бота.
+KEY_HINT=${KEY_HINT:-\~/.ssh/bot_storage_ed25519}
 WEBROOT=/var/www/html/downloads
 SSHD_DROPIN=/etc/ssh/sshd_config.d/60-storage-sftp.conf
+SSHD_CONFIG=/etc/ssh/sshd_config
 # Ключи лежат ВНЕ chroot и принадлежат root: sshd читает authorized_keys, снижая
 # привилегии до uid пользователя, поэтому файл должен быть читаемым, но
 # неперезаписываемым аккаунтом. Внутри chroot у аккаунта нет writable-места,
@@ -104,6 +115,15 @@ esac
 
 # ---------------------------------------------------------------- preflight --
 log "Проверки перед изменением"
+# Если sshd не читает каталог drop-in, настройки просто не применятся.
+# Предупреждаем заранее: проверка effective-конфига ниже падает уже после
+# всех изменений, и без этого предупреждения причина неочевидна.
+if [ -f "$SSHD_CONFIG" ] \
+   && ! grep -Eq '^[[:space:]]*Include[[:space:]]+"?/etc/ssh/sshd_config\.d/' "$SSHD_CONFIG"; then
+    warn "$SSHD_CONFIG не содержит Include для /etc/ssh/sshd_config.d/
+    Если проверка конфигурации не пройдёт, добавь в начало файла:
+      Include /etc/ssh/sshd_config.d/*.conf"
+fi
 
 NOLOGIN=$(command -v nologin || echo /usr/sbin/nologin)
 
@@ -204,7 +224,7 @@ cat > "$SSHD_DROPIN" <<EOF
 
 Match User $SFTP_USER
     ChrootDirectory $SFTP_HOME
-    ForceCommand internal-sftp -d /downloads
+    ForceCommand internal-sftp -d $CHROOT_UPLOADS
     AuthorizedKeysFile "$AUTH_KEYS"
     AuthenticationMethods publickey
     PasswordAuthentication no
@@ -228,14 +248,59 @@ chmod 0600 "$SSHD_DROPIN"
 install -d -o root -g root -m 0755 /run/sshd
 
 sshd -t || die "sshd -t не прошёл, drop-in не применён. Проверь: cat $SSHD_DROPIN"
-if systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null \
-   || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null; then
+
+# Демон может быть не запущен (свежий хост, ручная установка openssh).
+# Reload неработающего демона ничего не делает и при этом "успешен", поэтому
+# сначала проверяем процесс, а не только код возврата.
+sshd_running() {
+    pgrep -x sshd >/dev/null 2>&1
+}
+
+if ! sshd_running; then
+    if systemctl start ssh 2>/dev/null || systemctl start sshd 2>/dev/null \
+       || service ssh start 2>/dev/null || service sshd start 2>/dev/null; then
+        log "sshd был не запущен, запущен через systemctl/service"
+    elif /usr/sbin/sshd; then
+        log "sshd был не запущен, запущен напрямую"
+    else
+        die "sshd не запущен и не даётся запустить.
+    Запусти его руками и повтори:
+      /usr/sbin/sshd -t && /usr/sbin/sshd"
+    fi
+    sleep 1
+    sshd_running || die "sshd не появился в списке процессов после запуска"
+elif systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null \
+     || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null; then
     log "sshd перечитан (reload)"
 else
     die "не удалось перечитать конфиг sshd.
     Перезагрузи вручную и только потом закрывай текущую сессию:
       sshd -t && systemctl reload ssh"
 fi
+
+# Проверяем конфиг, который sshd видит НА САМОМ ДЕЛЕ для пользователя storage.
+# Без этой проверки опечатка в имени drop-in, отсутствие Include в
+# sshd_config или неверный Match User остались бы незамеченными до первой
+# неудачной загрузки файла ботом.
+EFFECTIVE=$(sshd -T -C user="$SFTP_USER",host=localhost,addr=127.0.0.1 2>/dev/null || true)
+[ -n "$EFFECTIVE" ] || die "sshd -T не отдал конфигурацию для пользователя $SFTP_USER"
+
+expect_cfg() {
+    # Значение может содержать пробелы (ForceCommand internal-sftp -d /downloads),
+    # поэтому берём остаток строки целиком и снимаем возможные кавычки.
+    got=$(printf '%s\n' "$EFFECTIVE" \
+        | grep -i "^[[:space:]]*$1[[:space:]]" \
+        | head -1 | sed 's/^[[:space:]]*[^[:space:]]*[[:space:]]*//; s/^"//; s/"$//')
+    [ "$got" = "$2" ] || die "sshd не применил конфиг: $1 = '${got:-<пусто>}', ожидалось '$2'.
+    Проверь, что $SSHD_CONFIG подключает каталог drop-in, и посмотри сам drop-in:
+      grep -i include $SSHD_CONFIG
+      cat $SSHD_DROPIN"
+}
+
+expect_cfg chrootdirectory "$SFTP_HOME"
+expect_cfg authorizedkeysfile "$AUTH_KEYS"
+expect_cfg forcecommand "internal-sftp -d $CHROOT_UPLOADS"
+log "sshd видит верный конфиг для $SFTP_USER (chroot $SFTP_HOME, только sftp)"
 
 # ----------------------------------------------------------------- nginx ----
 log "Публикация каталога для nginx"
@@ -306,11 +371,14 @@ cat <<EOF
   веб                     : $WEBROOT (bind-mount на $UPLOAD_DIR)
 
 Проверка с хоста бота (сначала проверь, что sshd пережил reload, НЕ закрывая текущую сессию):
-  sftp -P 22 -i ~/.ssh/id_ed25519 $SFTP_USER@45.197.133.108 <<< 'ls /'
-  ssh -i ~/.ssh/id_ed25519 $SFTP_USER@45.197.133.108 id      # ожидается: permission denied на шелл
+  sftp -P 22 -i $KEY_HINT $SFTP_USER@45.197.133.108 <<< 'ls /'
+  ssh -i $KEY_HINT $SFTP_USER@45.197.133.108 id      # ожидается: permission denied на шелл
 
 В .env бота должно быть ровно это (иначе загрузка упадёт: путь ищется внутри chroot):
   STORAGE_USER="$SFTP_USER"
-  STORAGE_PATH="/downloads"
-  STORAGE_PUBLIC_URL_PREFIX="http://45.197.133.108/downloads/"
+  STORAGE_PATH="$CHROOT_UPLOADS"
+  STORAGE_PUBLIC_URL_PREFIX="$PUBLIC_URL"
+
+После успешной проверки: systemctl reload nginx, затем в .env бота
+STORAGE_UPLOAD_ENABLED=true и перезапуск бота.
 EOF
