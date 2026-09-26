@@ -13,6 +13,7 @@ services:
     volumes:
       - ./www.youtube.com_cookies.txt:/app/www.youtube.com_cookies.txt
       - ${SSH_KEY_HOST_PATH}:/app/id_ed25519:ro
+      - ${STORAGE_KNOWN_HOSTS_PATH:-./ssh_known_hosts}:/app/known_hosts:ro
     ports:
       - "8080:8080"
     dns:

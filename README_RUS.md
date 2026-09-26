@@ -67,8 +67,12 @@
     STORAGE_USER="имя_пользователя"
     STORAGE_PASSWORD="пароль" # или используйте ключ
     STORAGE_PRIVATE_KEY_PATH="/path/to/your/private/key" # если используется аутентификация по ключу
-    STORAGE_REMOTE_PATH="/remote/path/for/uploads/"
+    STORAGE_PATH="/remote/path/for/uploads/"
     STORAGE_PUBLIC_URL_PREFIX="https://your-domain.com/downloads/"
+    # Проверка ключа хоста обязательна: без неё загрузка падает с ошибкой.
+    # Файл получается так: ssh-keyscan -p 22 "$STORAGE_HOST" >> ssh_known_hosts
+    # В docker-compose монтируется как /app/known_hosts
+    STORAGE_KNOWN_HOSTS="/app/known_hosts"
     ```
 
 2.  **Cookie-файл YouTube:** Для загрузки некоторых видео (например, с возрастными ограничениями) требуется cookie-файл.

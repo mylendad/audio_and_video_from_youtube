@@ -32,7 +32,7 @@ from googleapiclient.errors import HttpError # type: ignore[import-untyped]
 from generate_cookies import export_youtube_cookies_to_txt
 
 from redis_lock import acquire_user_lock, release_user_lock
-from clients import AsyncUserActioner, AsyncPostgresClient, storage_client
+from clients import AsyncUserActioner, AsyncPostgresClient, get_storage_client
 
 from config import TOKEN, ADMIN_CHAT_ID, ADMIN_USER_ID, DB_DSN, REQUIRED_CHANNELS, COOKIE_FILE, STORAGE_UPLOAD_ENABLED, BOT_API_URL
 from constants import FORMATS
@@ -537,11 +537,11 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
                 await message.answer_document(fs_file)
         else:
             if STORAGE_UPLOAD_ENABLED:
-                logger.info("Файл > 50 МБ. Загрузка на удаленное хранилище для получения ссылки.")
+                logger.info("Файл больше лимита прямой отправки, загрузка на удаленное хранилище для получения ссылки.")
                 await status_message.edit_text("Загрузка большого файла на сервер...")
 
                 try:
-                    public_url = await storage_client.upload_file(final_path)
+                    public_url = await get_storage_client().upload_file(final_path)
                     logger.info(f"Файл загружен, получен URL: {public_url}")
 
                     await status_message.edit_text("Отправка ссылки на файл...")
