@@ -28,4 +28,4 @@ STORAGE_UPLOAD_ENABLED = env.bool("STORAGE_UPLOAD_ENABLED", default=True)
 # Пример: BOT_API_URL=http://telegram-bot-api:8081 — если пусто, используется api.telegram.org.
 BOT_API_URL = env.str("BOT_API_URL", default=None)
 
-COOKIE_FILE = "www.youtube.com_cookies.txt"
+COOKIE_FILE = env.str("COOKIE_FILE", default="www.youtube.com_cookies.txt")
