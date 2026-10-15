@@ -15,6 +15,12 @@ from redis_lock import get_all_locks
 logger = logging.getLogger(__name__)
 router = Router()
 
+async def _delete_quietly(message: types.Message) -> None:
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
 @router.message(Command("health"))
 async def healthcheck(message: types.Message) -> None:
     try:
@@ -130,9 +136,10 @@ async def handle_video_link(message: types.Message, state: FSMContext) -> None:
         return
     user_id = from_user.id
     try:
-        await message.answer("Пожалуйста подождите")
+        wait_message = await message.answer("Пожалуйста подождите")
 
         if not await is_user_subscribed(user_id):
+            await _delete_quietly(wait_message)
             await message.answer("Для скачивания необходимо подписаться на каналы.")
             await send_subscription_request(message.chat.id)
             return
@@ -164,6 +171,7 @@ async def handle_video_link(message: types.Message, state: FSMContext) -> None:
         builder.adjust(3)
 
         await message.answer(response, reply_markup=builder.as_markup(resize_keyboard=True))
+        await _delete_quietly(wait_message)
     except TelegramForbiddenError:
         if from_user is not None:
             logger.warning(f"Bot is blocked by user {from_user.id}. Cannot process video link.")

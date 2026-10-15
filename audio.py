@@ -612,7 +612,12 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
         await state.set_state(None)
 
     finally:
-        
+
+        try:
+            await status_message.delete()
+        except Exception:
+            pass
+
         release_user_lock(user_id)
         if final_path and os.path.exists(final_path):
             try:
