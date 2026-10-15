@@ -29,3 +29,6 @@ STORAGE_UPLOAD_ENABLED = env.bool("STORAGE_UPLOAD_ENABLED", default=True)
 BOT_API_URL = env.str("BOT_API_URL", default=None)
 
 COOKIE_FILE = env.str("COOKIE_FILE", default="www.youtube.com_cookies.txt")
+
+# Минимальный уровень логов, которые пересылаются в Telegram админу (ADMIN_CHAT_ID).
+LOG_TELEGRAM_LEVEL = env.str("LOG_TELEGRAM_LEVEL", default="WARNING")
