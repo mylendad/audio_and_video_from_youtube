@@ -1,4 +1,4 @@
-import asyncssh
+import asyncssh # type: ignore[import-not-found]
 import os
 from urllib.parse import urljoin
 import logging
@@ -9,6 +9,7 @@ from config import (
     STORAGE_USER,
     STORAGE_PASSWORD,
     STORAGE_PRIVATE_KEY_PATH,
+    STORAGE_KNOWN_HOSTS,
     STORAGE_PATH,
     STORAGE_PUBLIC_URL_PREFIX
 )
@@ -22,6 +23,7 @@ class StorageClient:
         self.user = STORAGE_USER
         self.password = STORAGE_PASSWORD
         self.key_path = STORAGE_PRIVATE_KEY_PATH
+        self.known_hosts_path = STORAGE_KNOWN_HOSTS
         self.remote_path = STORAGE_PATH
         self.url_prefix = STORAGE_PUBLIC_URL_PREFIX
 
@@ -29,6 +31,10 @@ class StorageClient:
             raise ValueError("Storage client is not configured. Please check STORAGE_HOST, STORAGE_USER, STORAGE_PATH, and STORAGE_PUBLIC_URL_PREFIX.")
         if not self.password and not self.key_path:
             raise ValueError("Storage client auth is not configured. Please provide either STORAGE_PASSWORD or STORAGE_PRIVATE_KEY_PATH.")
+        if not self.known_hosts_path:
+            raise ValueError("Storage host key checking is not configured. Set STORAGE_KNOWN_HOSTS to the path of an OpenSSH known_hosts file containing the storage host key.")
+        if not os.path.isfile(self.known_hosts_path):
+            raise ValueError(f"STORAGE_KNOWN_HOSTS is not a readable file: {self.known_hosts_path}. Generate it with `ssh-keyscan -p {self.port} {self.host} >> {self.known_hosts_path}`.")
 
     async def upload_file(self, local_path: str) -> str:
         """
@@ -44,21 +50,12 @@ class StorageClient:
             "host": self.host.strip(),
             "port": self.port,
             "username": self.user,
-            "known_hosts": None
+            "known_hosts": self.known_hosts_path
         }
         if self.key_path:
             conn_opts["client_keys"] = [self.key_path]
         elif self.password:
             conn_opts["password"] = self.password
-
-        logger.info(f"--- SFTP CONNECTION DEBUG ---")
-        logger.info(f"Host: {conn_opts.get('host')}")
-        logger.info(f"Port: {conn_opts.get('port')}")
-        logger.info(f"Username: {conn_opts.get('username')}")
-        logger.info(f"Password provided: {'yes' if conn_opts.get('password') else 'no'}")
-        logger.info(f"Client keys path: {conn_opts.get('client_keys')}")
-        logger.info(f"Remote file path: {remote_file_path}")
-        logger.info(f"--- END SFTP CONNECTION DEBUG ---")
 
         logger.info(f"Connecting to storage at {self.host}:{self.port}...")
         try:
@@ -79,4 +76,14 @@ class StorageClient:
             logger.error(f"Failed to upload file to storage: {e}", exc_info=True)
             raise ConnectionError("Failed to upload file to storage.") from e
 
-storage_client = StorageClient()
+_storage_client = None
+
+def get_storage_client():
+    """
+    Returns the shared StorageClient, creating it on first use.
+    Storage config is only required when a file actually has to be uploaded.
+    """
+    global _storage_client
+    if _storage_client is None:
+        _storage_client = StorageClient()
+    return _storage_client

@@ -8,7 +8,7 @@ authors = [
 dependencies = [
     "aiogram==3.8.0",
     "asyncpg==0.29.0",
-    "yt-dlp==2025.11.12",
+    "yt-dlp==2026.08.19",
     "APScheduler==3.10.4",
     "redis==5.0.7",
     "envparse==0.2.0",
@@ -16,10 +16,25 @@ dependencies = [
     "loguru==0.7.2",
     "google-api-python-client==2.134.0",
     "psycopg2-binary==2.9.9",
-    "pytest-mock==3.14.0",
-    "pytest-asyncio==0.23.5",
     "asyncssh==2.14.2",
+    "aiohttp==3.9.5",
 ]
+
+[tool.poetry.group.dev.dependencies]
+pytest-mock = "3.14.0"
+pytest-asyncio = "0.23.5"
 
 [tool.setuptools.packages.find]
 exclude = ["tests*"]
+
+[tool.mypy]
+exclude = [
+    "lib/",
+    "build/",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "lib.*"
+ignore_errors = true
+

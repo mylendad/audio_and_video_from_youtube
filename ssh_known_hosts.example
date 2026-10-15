@@ -1,0 +1,6 @@
+# Ключи хоста хранилища (SFTP). Сгенерировать на хосте, у которого есть доступ:
+#   ssh-keyscan -p 22 STORAGE_HOST >> ssh_known_hosts
+# Файл ssh_known_hosts в репозиторий не коммитится (см. .gitignore).
+45.197.133.108 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFNeEAzkHU7w6/NKhm4+Wccrimoh+sjWujbXYY+TvVW8O8A1d80NzDJFN8dg93xH3R4xzldYwx3uFR5f1ip4KEY=
+45.197.133.108 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCqPynVSIDtgq7iHnP9ktvjKE1m5hpXZQ3pDEWnX273/EJ1exmvIdnckKnr0f02QJj2HyX0uRuixscEk336CSoBTJgq7Pt2b9bFyiFiXaNCy8B+hWIJ7H1EdjE2C8MAqS2p+gB0SCwjealE1LVgCY9Mbj8s2+uErd3A7DkCVPk8W+kFvhJjtKrDqZGZdzb2hkrw57ppAJTVBuQu3PJbHOx7rTvWbYhWXb26iIwhh9KtoXjy7MHhMRfrcIueW/2x+sv1vuhLFqhLhxYQXLeP6BY+MsqBeGSt6HrUcMxMI+e5hLBFfWlboRzAEaRk4Tn0ZHaj4KiE/JYcVMogSu3NOZxiqCszZzQpNX2t6SCNy+6LakJ4TBgZAIFO5DtV/YU6uh/1Gq2aUzoEAo7VUoVdQti/+mmxYdG8shEoMJAKJyENv649Q1/8xdaR67X75QAtCH+1sVwiwqBweJ5TSBJ0nRkz5D9lvhkgooDjp/P8UgTSWibKD7/uteO3pKdVtkrNIyk=
+45.197.133.108 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPMjWZJHTwj12bH8ZF0EffCN7dlvKmohSHKgaQl9iEMs

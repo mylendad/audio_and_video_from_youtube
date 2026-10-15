@@ -64,11 +64,19 @@
     # Настройки для сервера хранения (SFTP)
     STORAGE_HOST="ip_адрес_сервера"
     STORAGE_PORT=22
-    STORAGE_USER="имя_пользователя"
+    STORAGE_USER="storage" # непривилегированный SFTP-аккаунт, создаётся setup_storage_sftp.sh
     STORAGE_PASSWORD="пароль" # или используйте ключ
-    STORAGE_PRIVATE_KEY_PATH="/path/to/your/private/key" # если используется аутентификация по ключу
-    STORAGE_REMOTE_PATH="/remote/path/for/uploads/"
+    # Ключ должен быть БЕЗ passphrase, иначе бот не сможет подписать вход (KeyImportError).
+    # entrypoint копирует его в /tmp/id_ed25519 с правами 600, оттуда бот и читает.
+    STORAGE_PRIVATE_KEY_PATH="/tmp/id_ed25519"
+    # STORAGE_PATH — путь ВНУТРИ chroot аккаунта, а не путь на хосте: аккаунт заперт в /srv/sftp.
+    # На хосте это /srv/sftp/downloads, а nginx видит его как /var/www/html/downloads (bind-mount).
+    STORAGE_PATH="/downloads"
     STORAGE_PUBLIC_URL_PREFIX="https://your-domain.com/downloads/"
+    # Проверка ключа хоста обязательна: без неё загрузка падает с ошибкой.
+    # Файл получается так: ssh-keyscan -p 22 "$STORAGE_HOST" >> ssh_known_hosts
+    # В docker-compose монтируется как /app/known_hosts
+    STORAGE_KNOWN_HOSTS="/app/known_hosts"
     ```
 
 2.  **Cookie-файл YouTube:** Для загрузки некоторых видео (например, с возрастными ограничениями) требуется cookie-файл.
