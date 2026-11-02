@@ -1,6 +1,6 @@
 import asyncssh # type: ignore[import-not-found]
 import os
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 import logging
 
 from config import (
@@ -67,7 +67,7 @@ class StorageClient:
                     await sftp.chmod(remote_file_path, 0o644)
                 logger.info("File uploaded and permissions set successfully.")
 
-            public_url = urljoin(self.url_prefix, file_name)
+            public_url = urljoin(self.url_prefix, quote(file_name))
             logger.info(f"File is available at public URL: {public_url}")
             
             return public_url
