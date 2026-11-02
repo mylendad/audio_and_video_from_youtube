@@ -1,4 +1,5 @@
 import os
+import shutil
 import asyncio
 import re
 import time
@@ -390,8 +391,9 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
     status_message = await message.answer("Пожалуйста, подождите...")
 
     timestamp = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')
-    base_filename = f"temp_{user_id}_{timestamp}"
-    output_template = f"{base_filename}.%(ext)s"
+    work_dir = f"temp_{user_id}_{timestamp}"
+    os.makedirs(work_dir, exist_ok=True)
+    output_template = os.path.join(work_dir, "%(title).100s.%(ext)s")
     final_path = None
 
     last_update_time = 0
@@ -439,7 +441,6 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
         'fragment_retries': 5,
         'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'progress_hooks': [progress_hook],
-        'restrictfilenames': True, # Ограничение имен файлов
     }
 
     if 'postprocessors' in format_config: # type: ignore[operator]
@@ -484,43 +485,30 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
         if 'requested_downloads' in info and info['requested_downloads']: # type: ignore[index]
             logger.info(f"Запрошенные загрузки: {info['requested_downloads'][0]}")
 
-        if 'postprocessors' in format_config: # type: ignore[operator]
-            ext = format_config['extension'] # type: ignore[index]
-            final_path = f"{base_filename}.{ext}"
-            
-            for i in range(15):
-                if os.path.exists(final_path):
-                    break
-                logger.info(f"Ожидание файла ({i+1}/15): {final_path}")
-                await asyncio.sleep(1)
-            else:
-                raise FileNotFoundError(f"Конвертированный файл не найден: {final_path}")
-        else:
-            ext = info.get('ext', 'mp4')
-            final_path = f"{base_filename}.{ext}"
-            
-            if not os.path.exists(final_path):
-                candidates = glob.glob(f"{base_filename}*")
-                logger.info(f"Файл не найден, кандидаты: {candidates}")
-                
-                filtered_candidates = [
-                    f for f in candidates 
-                    if not re.search(r'\.f\d+\.', f)
-                    and not f.endswith('.part')        
-                    and not f.endswith('.ytdl')                             ]
-                
-                logger.info(f"Отфильтрованные кандидаты: {filtered_candidates}")
-                
-                if filtered_candidates:
-                    filtered_candidates.sort(key=os.path.getmtime, reverse=True)
-                    final_path = filtered_candidates[0]
-                    logger.info(f"Выбран файл по дате изменения: {final_path}")
-                
-                if not os.path.exists(final_path) and candidates:
-                    final_path = candidates[0]
-                    logger.info(f"Выбран первый кандидат: {final_path}")
+        candidates = [
+            path for path in glob.glob(os.path.join(work_dir, "*"))
+            if os.path.isfile(path)
+            and not re.search(r'\.f\d+\.', path)
+            and not path.endswith(('.part', '.ytdl'))
+        ]
+        logger.info(f"Найденные файлы: {candidates}")
 
-        if not os.path.exists(final_path):
+        expected_ext = format_config.get('extension') or info.get('ext')
+        if expected_ext:
+            ext_candidates = [
+                path for path in candidates
+                if path.lower().endswith(f".{expected_ext.lower()}")
+            ]
+            if ext_candidates:
+                candidates = ext_candidates
+            elif 'postprocessors' in format_config:
+                candidates = []
+
+        if candidates:
+            final_path = max(candidates, key=os.path.getmtime)
+            logger.info(f"Выбран файл: {final_path}")
+
+        if not final_path or not os.path.exists(final_path):
             raise FileNotFoundError(f"Файл не найден после скачивания: {final_path}")
 
         file_size = os.path.getsize(final_path)
@@ -619,18 +607,9 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
             pass
 
         release_user_lock(user_id)
-        if final_path and os.path.exists(final_path):
+        if work_dir and os.path.isdir(work_dir):
             try:
-                os.remove(final_path)
-                logger.info(f"Удален временный файл: {final_path}")
+                shutil.rmtree(work_dir)
+                logger.info(f"Удален временный каталог: {work_dir}")
             except Exception as e:
-                logger.warning(f"Ошибка при удалении {final_path}: {e}")
-        
-        temp_files = glob.glob(f"{base_filename}*")
-        for temp_file in temp_files:
-            if temp_file != final_path and os.path.exists(temp_file):
-                try:
-                    os.remove(temp_file)
-                    logger.info(f"Удален временный файл: {temp_file}")
-                except Exception as e:
-                    logger.warning(f"Ошибка удаления временного файла {temp_file}: {e}")
+                logger.warning(f"Ошибка удаления временного каталога {work_dir}: {e}")
