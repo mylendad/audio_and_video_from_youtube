@@ -155,6 +155,51 @@ def is_retriable_download_error(e: Exception) -> bool:
     message = str(e)
     return any(marker in message for marker in RETRIABLE_DOWNLOAD_ERRORS)
 
+
+class VideoUnavailableError(Exception):
+    """Ожидаемая ошибка доступа: текст уже готов для показа пользователю."""
+
+
+VIDEO_UNAVAILABLE_REASONS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("members-only", "members only", "join this channel"),
+        "Это видео доступно только участникам канала. "
+        "YouTube закрывает его для всех, у кого нет активного членства в этом канале, "
+        "поэтому бот не может его скачать.",
+    ),
+    (
+        ("private video", "this video is private"),
+        "Это приватное видео. YouTube не отдаёт его без специального доступа, "
+        "поэтому скачать его нельзя.",
+    ),
+    (
+        ("sign in to confirm your age", "age-restricted", "age restricted", "inappropriate for some users"),
+        "Это видео с возрастным ограничением. YouTube требует вход в аккаунт, "
+        "поэтому бот не может его скачать без подходящих куки.",
+    ),
+    (
+        ("video unavailable", "this video is unavailable", "has been removed", "was removed"),
+        "Видео недоступно: возможно, оно удалено, скрыто или заблокировано в регионе.",
+    ),
+    (
+        ("not available in your country", "blocked it in your country"),
+        "Видео заблокировано в регионе, где находится сервер бота, поэтому скачать его нельзя.",
+    ),
+    (
+        ("copyright", "blocked on copyright grounds"),
+        "Видео заблокировано по авторским правам и недоступно для скачивания.",
+    ),
+)
+
+
+def describe_video_error(e: Exception) -> str | None:
+    """Возвращает понятное пользователю объяснение или None для прочих ошибок."""
+    message = str(e).lower()
+    for markers, reason in VIDEO_UNAVAILABLE_REASONS:
+        if any(marker in message for marker in markers):
+            return reason
+    return None
+
 def cookie_file_option() -> dict:
     """
     Возвращает опции yt-dlp для cookie-файла только если он существует и доступен
@@ -203,6 +248,10 @@ async def estimate_all_sizes(url: str) -> dict[str, float]:
         logger.error(f"Таймаут оценки размера для URL: {url}")
         return {}
     except Exception as e:
+        reason = describe_video_error(e)
+        if reason is not None:
+            logger.warning(f"Видео недоступно для оценки размера {url}: {e}")
+            raise VideoUnavailableError(reason) from e
         logger.error(f"Ошибка оценки размера: {e}")
         return {}
 
@@ -573,23 +622,24 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
         await state.clear()
 
     except Exception as e:
-        logger.error(f"Ошибка при скачивании/отправке: {e}", exc_info=True)
-        error_message = f"Произошла ошибка: {str(e)}"
-        
-        if "File not found" in str(e):
-            error_message += "\n\n Файл не был создан после обработки. Возможно, проблема с конвертацией."
-        elif "HTTP Error 403" in str(e):
-            error_message += ("\n\n YouTube разрывает соединение с этого сервера и выдаёт битые ссылки. "
-                              "Попробуйте ещё раз или позже - обычно помогает повторная попытка.")
-        elif "Unable to download webpage" in str(e):
-            error_message += "\n\n Ошибка доступа к видео. Проверьте ссылку или попробуйте позже."
-        elif "Private video" in str(e):
-            error_message += "\n\n Это приватное видео. Доступ ограничен."
-        elif "Members-only" in str(e):
-            error_message += "\n\n Видео доступно только для участников канала."
-        elif "Copyright" in str(e):
-            error_message += "\n\Видео содержит защищенный авторским правом контент."
-        
+        reason = describe_video_error(e)
+        if reason is not None:
+            # Ожидаемое ограничение YouTube, а не сбой бота: не шлём админу
+            # многокилобайтный traceback и не пугаем пользователя стектрейсом.
+            logger.warning(f"Видео недоступно при скачивании: {e}")
+            error_message = reason
+        else:
+            logger.error(f"Ошибка при скачивании/отправке: {e}", exc_info=True)
+            error_message = f"Произошла ошибка: {str(e)}"
+
+            if "File not found" in str(e):
+                error_message += "\n\nФайл не был создан после обработки. Возможно, проблема с конвертацией."
+            elif "HTTP Error 403" in str(e):
+                error_message += ("\n\nYouTube разрывает соединение с этого сервера и выдаёт битые ссылки. "
+                                  "Попробуйте ещё раз или позже - обычно помогает повторная попытка.")
+            elif "Unable to download webpage" in str(e):
+                error_message += "\n\nОшибка доступа к видео. Проверьте ссылку или попробуйте позже."
+
         try:
             await message.answer(error_message)
         except TelegramForbiddenError:
