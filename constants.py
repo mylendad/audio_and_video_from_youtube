@@ -19,13 +19,25 @@ def _video_format(max_height: int) -> str:
 
 FORMATS = {
     'mp3': {
-        'format': 'bestaudio[ext=m4a]/bestaudio',
+        'format': 'bestaudio/best',
         'postprocessors': [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
+            'preferredquality': '192',
         }],
         'extension': 'mp3',
         'send_method': 'send_audio'
+    },
+    'bestaudio': {
+        'format': 'bestaudio/best',
+        'postprocessors': [{
+            'key': 'FFmpegExtractAudio',
+            'preferredcodec': 'm4a',
+            'preferredquality': '256',
+        }],
+        'extension': 'm4a',
+        'send_method': 'send_audio',
+        'label': 'Аудио лучшее качество',
     },
     '144': {
         'format': _video_format(144),

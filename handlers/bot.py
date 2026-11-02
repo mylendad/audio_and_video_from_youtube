@@ -15,6 +15,17 @@ from redis_lock import get_all_locks
 logger = logging.getLogger(__name__)
 router = Router()
 
+FORMAT_LABEL_TO_KEY = {
+    cfg["label"]: key
+    for key, cfg in FORMATS.items()
+    if cfg.get("label")
+}
+
+
+def _format_label(key: str) -> str:
+    return FORMATS[key].get("label") or f"/{key}"
+
+
 async def _delete_quietly(message: types.Message) -> None:
     try:
         await message.delete()
@@ -158,16 +169,17 @@ async def handle_video_link(message: types.Message, state: FSMContext) -> None:
 
         for format_key in FORMATS:
             size = sizes.get(format_key, 0)
+            label = _format_label(format_key)
 
             if size > 0:
                 size_str = format_size(int(size))
-                response += f"/{format_key} - {size_str}\n"
+                response += f"{label} - {size_str}\n"
             else:
-                response += f"/{format_key}\n"
+                response += f"{label}\n"
 
         builder = ReplyKeyboardBuilder()
         for format_key in FORMATS.keys():
-            builder.add(types.KeyboardButton(text=f"/{format_key}"))
+            builder.add(types.KeyboardButton(text=_format_label(format_key)))
         builder.adjust(3)
 
         await message.answer(response, reply_markup=builder.as_markup(resize_keyboard=True))
@@ -179,20 +191,13 @@ async def handle_video_link(message: types.Message, state: FSMContext) -> None:
             logger.warning("Bot is blocked by an unknown user. Cannot process video link.")
 
 
-@router.message(Command(*FORMATS.keys()))
-async def handle_format_command(message: types.Message, state: FSMContext) -> None:
+async def _handle_format_choice(message: types.Message, state: FSMContext, format_key: str) -> None:
     from_user = message.from_user
     if from_user is None:
-        logger.error("User information not available in message for handle_format_command.")
+        logger.error("User information not available in message for format selection.")
         return
     user_id = from_user.id
     try:
-        assert message.text is not None
-        format_key = message.text[1:]
-        if format_key not in FORMATS:
-            await message.answer("Неверный формат.")
-            return
-
         user_data = await state.get_data()
         url = user_data.get("last_url")
 
@@ -210,3 +215,22 @@ async def handle_format_command(message: types.Message, state: FSMContext) -> No
             logger.warning(f"Bot is blocked by user {from_user.id}, download process aborted.")
         else:
             logger.warning("Bot is blocked by an unknown user, download process aborted.")
+
+
+@router.message(Command(*FORMATS.keys()))
+async def handle_format_command(message: types.Message, state: FSMContext) -> None:
+    assert message.text is not None
+    format_key = message.text[1:]
+    if format_key not in FORMATS:
+        await message.answer("Неверный формат.")
+        return
+    await _handle_format_choice(message, state, format_key)
+
+
+@router.message(F.text.in_(set(FORMAT_LABEL_TO_KEY)))
+async def handle_format_label(message: types.Message, state: FSMContext) -> None:
+    if message.text is None:
+        return
+    format_key = FORMAT_LABEL_TO_KEY.get(message.text)
+    if format_key:
+        await _handle_format_choice(message, state, format_key)
