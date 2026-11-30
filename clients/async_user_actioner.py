@@ -39,6 +39,19 @@ SEARCH_USERS = """
     LIMIT $2;
 """
 
+GET_ALL_USERS = """
+    SELECT user_id, username, chat_id, last_updated_date FROM users;
+"""
+
+GET_STATE_VALUE = """
+    SELECT value FROM bot_state WHERE key = $1;
+"""
+
+SET_STATE_VALUE = """
+    INSERT INTO bot_state (key, value) VALUES ($1, $2)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+"""
+
 logger = logging.getLogger(__name__)
 
 
@@ -90,4 +103,17 @@ class AsyncUserActioner:
     async def update_date(self, user_id: int, update_date: datetime) -> None:
         logger.info(f"Обновление времени пользователя {user_id} -> {update_date.isoformat()}")
         await self.db.execute(UPDATE_DATE, (int(update_date.timestamp()), user_id))
+
+    async def all_users(self) -> list[Dict[str, Any]]:
+        rows = await self.db.fetch(GET_ALL_USERS, ())
+        return [_row_to_user(row) for row in rows]
+
+    async def get_state_value(self, key: str) -> Optional[int]:
+        result = await self.db.fetch(GET_STATE_VALUE, (key,))
+        if not result:
+            return None
+        return int(result[0]["value"])
+
+    async def set_state_value(self, key: str, value: int) -> None:
+        await self.db.execute(SET_STATE_VALUE, (key, value))
 

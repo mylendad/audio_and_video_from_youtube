@@ -32,3 +32,7 @@ COOKIE_FILE = env.str("COOKIE_FILE", default="www.youtube.com_cookies.txt")
 
 # Минимальный уровень логов, которые пересылаются в Telegram админу (ADMIN_CHAT_ID).
 LOG_TELEGRAM_LEVEL = env.str("LOG_TELEGRAM_LEVEL", default="WARNING")
+
+# Порог простоя в часах: если бот не работал дольше, при старте всем пользователям
+# отправляется уведомление о возобновлении работы.
+DOWNTIME_NOTIFY_HOURS = env.int("DOWNTIME_NOTIFY_HOURS", default=6)

@@ -20,6 +20,7 @@ from audio import (
     VideoUnavailableError,
 )
 from config import ADMIN_USER_ID, ADMIN_CHAT_ID
+from broadcast import broadcast_text
 from constants import FORMATS
 from generate_cookies import export_youtube_cookies_to_txt
 from redis_lock import get_all_locks
@@ -32,6 +33,7 @@ USERS_PAGE_SIZE = 10
 
 class AdminState(StatesGroup):
     waiting_for_user_query = State()
+    waiting_for_broadcast_text = State()
 
 
 FORMAT_LABEL_TO_KEY = {
@@ -79,6 +81,9 @@ def _admin_menu_markup() -> types.InlineKeyboardMarkup:
         [
             types.InlineKeyboardButton(text="Поиск пользователя", callback_data="admin_users_search"),
             types.InlineKeyboardButton(text="Блокировки", callback_data="admin_locks"),
+        ],
+        [
+            types.InlineKeyboardButton(text="Рассылка", callback_data="admin_broadcast"),
         ],
     ])
 
@@ -286,6 +291,43 @@ async def admin_users_search_message(message: types.Message, state: FSMContext) 
         [types.InlineKeyboardButton(text="В меню", callback_data="admin_menu")],
     ])
     await message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(F.data == "admin_broadcast")
+async def admin_broadcast_callback(callback: types.CallbackQuery, state: FSMContext) -> None:
+    if not _is_admin(callback.from_user.id):
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    await state.set_state(AdminState.waiting_for_broadcast_text)
+    markup = types.InlineKeyboardMarkup(inline_keyboard=[
+        [types.InlineKeyboardButton(text="Отмена", callback_data="admin_menu")],
+    ])
+    await _edit_callback_message(
+        callback,
+        "Отправьте текст для рассылки — он будет отправлен всем зарегистрированным пользователям.",
+        markup,
+    )
+    await callback.answer()
+
+
+@router.message(StateFilter(AdminState.waiting_for_broadcast_text))
+async def admin_broadcast_message(message: types.Message, state: FSMContext) -> None:
+    if not _is_admin(message.from_user.id if message.from_user else None):
+        await state.clear()
+        await message.answer("Нет доступа.")
+        return
+    text = (message.text or "").strip()
+    if not text:
+        await message.answer("Текст рассылки не может быть пустым. Отправьте текст или нажмите «Отмена».")
+        return
+    await state.clear()
+    try:
+        status_message = await message.answer("Рассылка запущена...")
+        sent, failed = await broadcast_text(text)
+        await status_message.edit_text(f"Рассылка завершена: отправлено {sent}, не доставлено {failed}.")
+    except Exception as e:
+        logger.error(f"Не удалось выполнить рассылку: {e}", exc_info=True)
+        await message.answer("Ошибка при выполнении рассылки.")
 
 
 @router.callback_query(F.data == "admin_locks")

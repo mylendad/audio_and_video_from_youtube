@@ -17,6 +17,13 @@ CREATE_QUERY = """
     );
 """
 
+CREATE_BOT_STATE_QUERY = """
+    CREATE TABLE IF NOT EXISTS bot_state (
+        key varchar PRIMARY KEY,
+        value bigint not null
+    );
+"""
+
 class AsyncPostgresClient:
     def __init__(self, dsn: str):
         self.dsn = dsn
@@ -37,6 +44,7 @@ class AsyncPostgresClient:
 
     async def init_db(self) -> None:
         await self.execute(CREATE_QUERY, ())
+        await self.execute(CREATE_BOT_STATE_QUERY, ())
 
     async def close(self) -> None:
         if self.pool:

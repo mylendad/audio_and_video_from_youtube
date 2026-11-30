@@ -1,0 +1,37 @@
+[tools]
+python = "3.12"
+uv = "latest"
+"pypi:ruff" = "latest"
+node = "24"
+"npm:pyright" = "latest"
+
+[settings]
+python.uv_venv_auto = "source"
+
+[env]
+UV_PROJECT_ENVIRONMENT = "venv"
+
+[tasks.install]
+description = "Install or synchronize Python dependencies"
+run = "uv sync"
+
+[tasks.lint]
+description = "Run Ruff lint checks"
+run = "ruff check ."
+
+[tasks.format]
+description = "Format Python code with Ruff"
+run = "ruff format ."
+
+[tasks.typecheck]
+description = "Run Pyright type checking"
+run = "pyright"
+
+[tasks.test]
+description = "Run project tests"
+run = "uv run --with pytest pytest"
+
+[tasks.check]
+description = "Run lint, type checking, and tests"
+depends = ["lint", "typecheck", "test"]
+

@@ -37,7 +37,7 @@ FORMATS = {
         }],
         'extension': 'm4a',
         'send_method': 'send_audio',
-        'label': 'Аудио лучшее качество',
+        'label': 'Best audio quality',
     },
     '144': {
         'format': _video_format(144),
