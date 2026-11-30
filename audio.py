@@ -1,45 +1,39 @@
-import os
-import shutil
 import asyncio
-import re
-import time
-from datetime import datetime, timezone
-from lib import browser_cookie3
+import glob
 import logging
 import mimetypes
+import os
+import re
+import shutil
+import time
+from datetime import datetime, timezone
+from ipaddress import AddressValueError, ip_address
 from typing import Any, cast
-from urllib.parse import urlparse 
-from ipaddress import ip_address, IPv4Address, IPv6Address, AddressValueError
+from urllib.parse import urlparse
 
 # import aiohttp
-
-from aiogram import Bot, F, types
+from aiogram import Bot, types
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
-from aiogram.filters import Command
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
-from aiogram.utils.keyboard import ReplyKeyboardBuilder
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
-from aiogram.types import URLInputFile
-import glob
- 
-from web_server import public_file_server
 from yt_dlp import YoutubeDL
-from googleapiclient.discovery import build # type: ignore[import-untyped]
-from googleapiclient.http import MediaFileUpload # type: ignore[import-untyped]
-from googleapiclient.errors import HttpError # type: ignore[import-untyped]
-from generate_cookies import export_youtube_cookies_to_txt
 
-from redis_lock import acquire_user_lock, release_user_lock
-from clients import AsyncUserActioner, AsyncPostgresClient, get_storage_client
-
-from config import TOKEN, ADMIN_CHAT_ID, ADMIN_USER_ID, DB_DSN, REQUIRED_CHANNELS, COOKIE_FILE, STORAGE_UPLOAD_ENABLED, BOT_API_URL
+from clients import AsyncPostgresClient, AsyncUserActioner, get_storage_client
+from config import (
+    BOT_API_URL,
+    COOKIE_FILE,
+    DB_DSN,
+    REQUIRED_CHANNELS,
+    STORAGE_UPLOAD_ENABLED,
+    TOKEN,
+)
 from constants import FORMATS
+from redis_lock import acquire_user_lock, release_user_lock
+from web_server import public_file_server
 
-
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
 # Лимит размера файла для прямой отправки (49 МБ для надежности).
@@ -58,8 +52,10 @@ else:
 db = AsyncPostgresClient(dsn=DB_DSN)
 user_actioner = AsyncUserActioner(db)
 
+
 class DownloadState(StatesGroup):
     waiting_for_format = State()
+
 
 # async def debug_url(url: str):
 #     logger.info(f"--- DEBUGGING URL: {url} ---")
@@ -70,42 +66,44 @@ class DownloadState(StatesGroup):
 #                 logger.info("DEBUG: Headers:")
 #                 for key, value in response.headers.items():
 #                     logger.info(f"  {key}: {value}")
-#                 
+#
 #                 content_preview = await response.content.read(512)
 #                 logger.info(f"DEBUG: Content Preview (first 512 bytes): {content_preview.decode('utf-8', errors='ignore')}")
 #     except Exception as e:
 #         logger.error(f"DEBUG: Error while fetching URL: {e}", exc_info=True)
 #     logger.info("--- END DEBUGGING ---")
-   
+
+
 def format_size(size_bytes: int) -> str:
     if size_bytes == 0:
         return "0 Б"
-    
+
     units = ("Б", "КБ", "МБ", "ГБ")
     i = 0
     size = size_bytes
-    
-    while size >= 1024 and i < len(units)-1:
+
+    while size >= 1024 and i < len(units) - 1:
         size /= 1024
         i += 1
-        
-    return f"{size:.2f} {units[i]}"  
+
+    return f"{size:.2f} {units[i]}"
 
 
 def is_youtube_url(url: str) -> bool:
     """Проверяет, является ли URL действительным YouTube-URL и предотвращает попытки SSRF."""
     youtube_regex = (
-        r'(https?://)?(www\.)?'
-        r'(youtube|youtu|youtube-nocookie)\.(com|be)/'
-        r'(watch\?v=|embed/|v/|.+\?v=)?([^&=%\?]{11})')
-    
+        r"(https?://)?(www\.)?"
+        r"(youtube|youtu|youtube-nocookie)\.(com|be)/"
+        r"(watch\?v=|embed/|v/|.+\?v=)?([^&=%\?]{11})"
+    )
+
     if not re.match(youtube_regex, url):
         return False
 
     parsed_url = urlparse(url)
 
     # Запрещаем схему file://
-    if parsed_url.scheme == 'file':
+    if parsed_url.scheme == "file":
         logger.warning(f"Попытка SSRF обнаружена: схема file:// в URL {url}")
         return False
 
@@ -113,40 +111,49 @@ def is_youtube_url(url: str) -> bool:
     try:
         # Пытаемся преобразовать hostname в IP-адрес
         hostname_ip = ip_address(parsed_url.hostname)
-        
+
         # Запрещаем приватные IP-адреса (RFC 1918)
         if hostname_ip.is_private:
-            logger.warning(f"Попытка SSRF обнаружена: приватный IP-адрес {parsed_url.hostname} в URL {url}")
+            logger.warning(
+                f"Попытка SSRF обнаружена: приватный IP-адрес {parsed_url.hostname} в URL {url}"
+            )
             return False
         # Запрещаем loopback-адреса (127.0.0.1)
         if hostname_ip.is_loopback:
-            logger.warning(f"Попытка SSRF обнаружена: loopback IP-адрес {parsed_url.hostname} в URL {url}")
+            logger.warning(
+                f"Попытка SSRF обнаружена: loopback IP-адрес {parsed_url.hostname} в URL {url}"
+            )
             return False
         # Запрещаем IP-адрес метаданных облака
         if str(hostname_ip) == "169.254.169.254":
-            logger.warning(f"Попытка SSRF обнаружена: IP-адрес метаданных облака {parsed_url.hostname} в URL {url}")
+            logger.warning(
+                f"Попытка SSRF обнаружена: IP-адрес метаданных облака {parsed_url.hostname} в URL {url}"
+            )
             return False
     except (ValueError, AddressValueError):
         # Если hostname не является IP-адресом, продолжаем. Это ожидаемое поведение для доменных имен.
+
         pass
+
     except AttributeError:
         # hostname может быть None для некоторых некорректных URL, в этом случае пусть обрабатывает оригинальное регулярное выражение.
         pass
 
     return True
 
-DOWNLOAD_TIMEOUT_SECONDS = 600 # 10 минут на скачивание/извлечение информации
-DOWNLOAD_ATTEMPTS = 4 # YouTube выдаёт "мёртвые" ссылки (403) - лечится перевыдачей
+
+DOWNLOAD_TIMEOUT_SECONDS = 600  # 10 минут на скачивание/извлечение информации
+DOWNLOAD_ATTEMPTS = 4  # YouTube выдаёт "мёртвые" ссылки (403) - лечится перевыдачей
 
 RETRIABLE_DOWNLOAD_ERRORS = (
-    'HTTP Error 403',
-    'HTTP Error 429',
-    'HTTP Error 5',
-    'Connection reset',
-    'Connection aborted',
-    'timed out',
-    'IncompleteRead',
-    'Remote end closed',
+    "HTTP Error 403",
+    "HTTP Error 429",
+    "HTTP Error 5",
+    "Connection reset",
+    "Connection aborted",
+    "timed out",
+    "IncompleteRead",
+    "Remote end closed",
 )
 
 
@@ -173,7 +180,12 @@ VIDEO_UNAVAILABLE_REASONS: tuple[tuple[tuple[str, ...], str], ...] = (
         "поэтому скачать его нельзя.",
     ),
     (
-        ("sign in to confirm your age", "age-restricted", "age restricted", "inappropriate for some users"),
+        (
+            "sign in to confirm your age",
+            "age-restricted",
+            "age restricted",
+            "inappropriate for some users",
+        ),
         "Это видео с возрастным ограничением. YouTube требует вход в аккаунт, "
         "поэтому бот не может его скачать без подходящих куки.",
     ),
@@ -200,6 +212,7 @@ def describe_video_error(e: Exception) -> str | None:
             return reason
     return None
 
+
 def cookie_file_option() -> dict:
     """
     Возвращает опции yt-dlp для cookie-файла только если он существует и доступен
@@ -207,17 +220,20 @@ def cookie_file_option() -> dict:
     файл не доступен для записи). Иначе работает анонимно.
     """
     if os.path.exists(COOKIE_FILE) and os.access(COOKIE_FILE, os.W_OK):
-        return {'cookiefile': COOKIE_FILE}
-    logger.warning(f"Cookie-файл {COOKIE_FILE} отсутствует или не доступен для записи, работаю без куки.")
+        return {"cookiefile": COOKIE_FILE}
+    logger.warning(
+        f"Cookie-файл {COOKIE_FILE} отсутствует или не доступен для записи, работаю без куки."
+    )
     return {}
+
 
 def format_estimated_size(f: dict) -> float:
     """Оценка размера формата: filesize, иначе tbr * duration / 8."""
-    filesize = f.get('filesize') or f.get('filesize_approx')
+    filesize = f.get("filesize") or f.get("filesize_approx")
     if filesize:
         return float(filesize)
-    tbr = f.get('tbr') or 0.0
-    duration = f.get('duration') or 1.0
+    tbr = f.get("tbr") or 0.0
+    duration = f.get("duration") or 1.0
     return (tbr * 1000 * duration) / 8
 
 
@@ -228,22 +244,24 @@ async def estimate_all_sizes(url: str) -> dict[str, float]:
     HTTP 403 / rate-limit).
     """
     ydl_opts = {
-        'quiet': True,
-        'simulate': True,
-        'format': 'bestvideo+bestaudio/best',
+        "quiet": True,
+        "simulate": True,
+        "format": "bestvideo+bestaudio/best",
         **cookie_file_option(),
-        'remote_components': ['ejs:github'],
-        'retries': 2,
-        'fragment_retries': 2,
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'restrictfilenames': True, # Ограничение имен файлов
+        "remote_components": ["ejs:github"],
+        "retries": 2,
+        "fragment_retries": 2,
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "restrictfilenames": True,  # Ограничение имен файлов
     }
 
     info: dict[str, Any] = {}
     try:
         async with asyncio.timeout(DOWNLOAD_TIMEOUT_SECONDS):
-            with YoutubeDL(ydl_opts) as ydl: # type: ignore
-                info = cast(dict[str, Any], await asyncio.to_thread(ydl.extract_info, url, download=False))
+            with YoutubeDL(ydl_opts) as ydl:  # type: ignore
+                info = cast(
+                    dict[str, Any], await asyncio.to_thread(ydl.extract_info, url, download=False)
+                )
     except asyncio.TimeoutError:
         logger.error(f"Таймаут оценки размера для URL: {url}")
         return {}
@@ -255,21 +273,21 @@ async def estimate_all_sizes(url: str) -> dict[str, float]:
         logger.error(f"Ошибка оценки размера: {e}")
         return {}
 
-    formats = info.get('formats') or []
-    duration = info.get('duration') or 1.0
+    formats = info.get("formats") or []
+    duration = info.get("duration") or 1.0
     for f in formats:
-        f.setdefault('duration', duration)
+        f.setdefault("duration", duration)
 
     def is_audio(f: dict) -> bool:
-        return f.get('audio_ext') not in (None, 'none') or f.get('acodec') not in (None, 'none')
+        return f.get("audio_ext") not in (None, "none") or f.get("acodec") not in (None, "none")
 
     def is_video(f: dict) -> bool:
-        return f.get('video_ext') not in (None, 'none') or f.get('vcodec') not in (None, 'none')
+        return f.get("video_ext") not in (None, "none") or f.get("vcodec") not in (None, "none")
 
     def video_candidates(prefer_h264: bool = False) -> list[dict]:
         cands = [f for f in formats if is_video(f) and not is_audio(f)]
         if prefer_h264:
-            h264_cands = [f for f in cands if (f.get('vcodec') or '').startswith(('avc1', 'h264'))]
+            h264_cands = [f for f in cands if (f.get("vcodec") or "").startswith(("avc1", "h264"))]
             if h264_cands:
                 return h264_cands
         return cands
@@ -282,17 +300,22 @@ async def estimate_all_sizes(url: str) -> dict[str, float]:
 
     sizes: dict[str, float] = {}
     for key, cfg in FORMATS.items():
-        selector = cfg['format'] # type: ignore[index]
-        if 'bestvideo' in selector:
-            height_match = re.search(r'height<=(\d+)', selector)
+        selector = cfg["format"]  # type: ignore[index]
+        if "bestvideo" in selector:
+            height_match = re.search(r"height<=(\d+)", selector)
             height = int(height_match.group(1)) if height_match else 720
-            vids = [f for f in video_candidates('vcodec^=avc1' in selector) if (f.get('height') or 0) <= height]
+            vids = [
+                f
+                for f in video_candidates("vcodec^=avc1" in selector)
+                if (f.get("height") or 0) <= height
+            ]
             video_size = best_size(vids)
             fallback_size = best_size([f for f in formats if is_video(f)]) if not vids else 0.0
-            sizes[key] = video_size + (audio_size if video_size else fallback_size) # type: ignore[index]
+            sizes[key] = video_size + (audio_size if video_size else fallback_size)  # type: ignore[index]
         else:
             sizes[key] = audio_size  # type: ignore[index]
     return sizes
+
 
 async def send_subscription_request(chat_id: int):
     """
@@ -302,13 +325,12 @@ async def send_subscription_request(chat_id: int):
     channel_buttons = []
     for channel in REQUIRED_CHANNELS:
         channel_name = channel.strip()
-        url_username = channel_name.lstrip('@')
+        url_username = channel_name.lstrip("@")
         # Ensure we have a non-empty username for the URL to be valid
         if url_username:
             channel_buttons.append(
                 types.InlineKeyboardButton(
-                    text=f"Подписаться на {channel_name}",
-                    url=f"https://t.me/{url_username}"
+                    text=f"Подписаться на {channel_name}", url=f"https://t.me/{url_username}"
                 )
             )
 
@@ -320,15 +342,17 @@ async def send_subscription_request(chat_id: int):
     # Build the keyboard with one button per row for channels
     keyboard_rows = [[button] for button in channel_buttons]
     # Add the "check" button on the final row
-    keyboard_rows.append([
-        types.InlineKeyboardButton(text="Я подписался", callback_data="check_subscription_callback")
-    ])
+    keyboard_rows.append(
+        [
+            types.InlineKeyboardButton(
+                text="Я подписался", callback_data="check_subscription_callback"
+            )
+        ]
+    )
 
     markup = types.InlineKeyboardMarkup(inline_keyboard=keyboard_rows)
     await bot.send_message(
-        chat_id,
-        "Для использования бота необходимо подписаться на каналы:",
-        reply_markup=markup
+        chat_id, "Для использования бота необходимо подписаться на каналы:", reply_markup=markup
     )
 
 
@@ -339,10 +363,10 @@ async def ensure_user_exists(message_or_query: types.Message | types.CallbackQue
         return False
     user_id = from_user.id
     user = await user_actioner.get_user(user_id)
-    
+
     if user is not None:
         return True
-        
+
     if await is_user_subscribed(user_id):
         username = from_user.username or ""
         chat_id: int
@@ -354,7 +378,7 @@ async def ensure_user_exists(message_or_query: types.Message | types.CallbackQue
         else:
             chat_id = message_or_query.chat.id
         now = datetime.now(timezone.utc)
-        
+
         try:
             await user_actioner.create_user(user_id, username, chat_id, now)
             logger.info(f"Авторегистрация пользователя: {user_id}")
@@ -364,14 +388,22 @@ async def ensure_user_exists(message_or_query: types.Message | types.CallbackQue
 
     if isinstance(message_or_query, types.CallbackQuery):
         if message_or_query.message is not None:
-            await message_or_query.message.answer("Для использования бота:\n1. Подпишитесь на каналы\n2. Нажмите /start")
+            await message_or_query.message.answer(
+                "Для использования бота:\n1. Подпишитесь на каналы\n2. Нажмите /start"
+            )
         else:
             logger.warning("Cannot answer callback query without a message.")
-            await message_or_query.answer("Для использования бота:\n1. Подпишитесь на каналы\n2. Нажмите /start", show_alert=True)
-    else: 
-        await message_or_query.answer("Для использования бота:\n1. Подпишитесь на каналы\n2. Нажмите /start")
-        
+            await message_or_query.answer(
+                "Для использования бота:\n1. Подпишитесь на каналы\n2. Нажмите /start",
+                show_alert=True,
+            )
+    else:
+        await message_or_query.answer(
+            "Для использования бота:\n1. Подпишитесь на каналы\n2. Нажмите /start"
+        )
+
     return False
+
 
 async def is_user_subscribed(user_id: int) -> bool:
     """Checks if the user is subscribed to all required channels."""
@@ -395,6 +427,7 @@ async def is_user_subscribed(user_id: int) -> bool:
             # If we can't check one channel, we assume failure for security.
             return False
     return True
+
 
 async def process_download(message: types.Message, format_key: str, state: FSMContext):
     from_user = message.from_user
@@ -439,7 +472,7 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
 
     status_message = await message.answer("Пожалуйста, подождите...")
 
-    timestamp = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     work_dir = f"temp_{user_id}_{timestamp}"
     os.makedirs(work_dir, exist_ok=True)
     output_template = os.path.join(work_dir, "%(title).100s.%(ext)s")
@@ -459,49 +492,51 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
 
     def progress_hook(d):
         nonlocal last_update_time
-        if d['status'] == 'downloading':
+        if d["status"] == "downloading":
             current_time = time.time()
             if current_time - last_update_time < 5:
                 return
 
-            percent_str = d.get('_percent_str', '0.0%').strip()
-            speed_str = d.get('_speed_str', 'N/A').strip()
-            eta_str = d.get('_eta_str', 'N/A').strip()
-            
+            percent_str = d.get("_percent_str", "0.0%").strip()
+            speed_str = d.get("_speed_str", "N/A").strip()
+            eta_str = d.get("_eta_str", "N/A").strip()
+
             text = f" Загрузка: {percent_str} | Скорость: {speed_str} | ETA: {eta_str}"
             asyncio.run_coroutine_threadsafe(edit_status_message(text), loop)
             last_update_time = current_time
-        
-        elif d['status'] == 'finished':
-            asyncio.run_coroutine_threadsafe(edit_status_message(" Загрузка завершена, обработка..."), loop)
+
+        elif d["status"] == "finished":
+            asyncio.run_coroutine_threadsafe(
+                edit_status_message(" Загрузка завершена, обработка..."), loop
+            )
 
     ydl_opts = {
-        'outtmpl': output_template,
-        'quiet': True,
-        'format': format_config['format'],
-        'buffersize': 1024 * 1024 * 16,
-        'http_chunk_size': 1048576,
-        'continuedl': True,
-        'noprogress': True, 
-        'verbose': False,
+        "outtmpl": output_template,
+        "quiet": True,
+        "format": format_config["format"],
+        "buffersize": 1024 * 1024 * 16,
+        "http_chunk_size": 1048576,
+        "continuedl": True,
+        "noprogress": True,
+        "verbose": False,
         **cookie_file_option(),
-        'remote_components': ['ejs:github'],
-        'retries': 5,
-        'fragment_retries': 5,
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'progress_hooks': [progress_hook],
+        "remote_components": ["ejs:github"],
+        "retries": 5,
+        "fragment_retries": 5,
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "progress_hooks": [progress_hook],
     }
 
-    if 'postprocessors' in format_config: # type: ignore[operator]
-        ydl_opts['postprocessors'] = format_config['postprocessors'] # type: ignore[index]
-        ydl_opts['keepvideo'] = True  
+    if "postprocessors" in format_config:  # type: ignore[operator]
+        ydl_opts["postprocessors"] = format_config["postprocessors"]  # type: ignore[index]
+        ydl_opts["keepvideo"] = True
 
-    if format_config.get('send_method') == 'send_video': # type: ignore[union-attr]
+    if format_config.get("send_method") == "send_video":  # type: ignore[union-attr]
         # Склеенные потоки всегда собираем в mp4: mp4/h264 Telegram играет
         # штатным плеером, webm/AV1 приходится открывать сторонним.
-        ydl_opts['merge_output_format'] = 'mp4'
+        ydl_opts["merge_output_format"] = "mp4"
 
-    info: dict[str, Any] = {} # Объявляем info здесь
+    info: dict[str, Any] = {}  # Объявляем info здесь
     try:
         logger.info(f"Начало обработки: {url}")
         logger.info(f"Формат: {format_key}")
@@ -514,15 +549,17 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
         for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
             try:
                 async with asyncio.timeout(DOWNLOAD_TIMEOUT_SECONDS):
-                    with YoutubeDL(ydl_opts) as ydl: # type: ignore
+                    with YoutubeDL(ydl_opts) as ydl:  # type: ignore
                         info = cast(dict[str, Any], await asyncio.to_thread(ydl.extract_info, url))
                 break
             except Exception as e:
                 if attempt == DOWNLOAD_ATTEMPTS or not is_retriable_download_error(e):
                     raise
                 delay = 10 * attempt
-                logger.warning(f"Ошибка загрузки (попытка {attempt}/{DOWNLOAD_ATTEMPTS}), "
-                               f"повтор через {delay} c: {e}")
+                logger.warning(
+                    f"Ошибка загрузки (попытка {attempt}/{DOWNLOAD_ATTEMPTS}), "
+                    f"повтор через {delay} c: {e}"
+                )
                 await edit_status_message(
                     f" YouTube оборвал соединение, повторяю ({attempt}/{DOWNLOAD_ATTEMPTS - 1})..."
                 )
@@ -531,26 +568,26 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
         # url = None # Удаляем эту строку
         logger.info(f"Информация о видео: {info.get('title')}")
         logger.info(f"Расширение: {info.get('ext')}")
-        if 'requested_downloads' in info and info['requested_downloads']: # type: ignore[index]
+        if "requested_downloads" in info and info["requested_downloads"]:  # type: ignore[index]
             logger.info(f"Запрошенные загрузки: {info['requested_downloads'][0]}")
 
         candidates = [
-            path for path in glob.glob(os.path.join(work_dir, "*"))
+            path
+            for path in glob.glob(os.path.join(work_dir, "*"))
             if os.path.isfile(path)
-            and not re.search(r'\.f\d+\.', path)
-            and not path.endswith(('.part', '.ytdl'))
+            and not re.search(r"\.f\d+\.", path)
+            and not path.endswith((".part", ".ytdl"))
         ]
         logger.info(f"Найденные файлы: {candidates}")
 
-        expected_ext = format_config.get('extension') or info.get('ext')
+        expected_ext = format_config.get("extension") or info.get("ext")
         if expected_ext:
             ext_candidates = [
-                path for path in candidates
-                if path.lower().endswith(f".{expected_ext.lower()}")
+                path for path in candidates if path.lower().endswith(f".{expected_ext.lower()}")
             ]
             if ext_candidates:
                 candidates = ext_candidates
-            elif 'postprocessors' in format_config:
+            elif "postprocessors" in format_config:
                 candidates = []
 
         if candidates:
@@ -566,15 +603,17 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
         if file_size <= DIRECT_SEND_LIMIT:
             logger.info("Файл в пределах лимита прямой отправки, отправка напрямую.")
             fs_file = types.FSInputFile(final_path)
-            if format_config['send_method'] == 'send_audio': # type: ignore[index]
+            if format_config["send_method"] == "send_audio":  # type: ignore[index]
                 await message.answer_audio(fs_file)
-            elif format_config['send_method'] == 'send_video': # type: ignore[index]
+            elif format_config["send_method"] == "send_video":  # type: ignore[index]
                 await message.answer_video(fs_file)
             else:
                 await message.answer_document(fs_file)
         else:
             if STORAGE_UPLOAD_ENABLED:
-                logger.info("Файл больше лимита прямой отправки, загрузка на удаленное хранилище для получения ссылки.")
+                logger.info(
+                    "Файл больше лимита прямой отправки, загрузка на удаленное хранилище для получения ссылки."
+                )
                 await status_message.edit_text("Загрузка большого файла на сервер...")
 
                 try:
@@ -600,8 +639,10 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
                 await status_message.edit_text("Загрузка большого файла на сервер...")
 
                 try:
-                    content_type = mimetypes.guess_type(final_path)[0] or 'application/octet-stream'
-                    async with public_file_server(final_path, content_type=content_type) as public_url:
+                    content_type = mimetypes.guess_type(final_path)[0] or "application/octet-stream"
+                    async with public_file_server(
+                        final_path, content_type=content_type
+                    ) as public_url:
                         await status_message.edit_text("Отправка ссылки на файл...")
                         await message.answer(
                             f"Файл слишком большой для автоматической отправки.\n\n"
@@ -615,7 +656,6 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
                     await message.answer(f"Не удалось обработать большой файл. Ошибка: {e}")
                     # Ошибку не перевыбрасываем, чтобы выполнился блок finally для очистки,
                     # но пользователь уже уведомлен.
-
 
     except TelegramForbiddenError:
         logger.warning(f"Bot is blocked by user {user_id}. Aborting download process.")
@@ -633,12 +673,18 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
             error_message = f"Произошла ошибка: {str(e)}"
 
             if "File not found" in str(e):
-                error_message += "\n\nФайл не был создан после обработки. Возможно, проблема с конвертацией."
+                error_message += (
+                    "\n\nФайл не был создан после обработки. Возможно, проблема с конвертацией."
+                )
             elif "HTTP Error 403" in str(e):
-                error_message += ("\n\nYouTube разрывает соединение с этого сервера и выдаёт битые ссылки. "
-                                  "Попробуйте ещё раз или позже - обычно помогает повторная попытка.")
+                error_message += (
+                    "\n\nYouTube разрывает соединение с этого сервера и выдаёт битые ссылки. "
+                    "Попробуйте ещё раз или позже - обычно помогает повторная попытка."
+                )
             elif "Unable to download webpage" in str(e):
-                error_message += "\n\nОшибка доступа к видео. Проверьте ссылку или попробуйте позже."
+                error_message += (
+                    "\n\nОшибка доступа к видео. Проверьте ссылку или попробуйте позже."
+                )
 
         try:
             await message.answer(error_message)
@@ -650,7 +696,6 @@ async def process_download(message: types.Message, format_key: str, state: FSMCo
         await state.set_state(None)
 
     finally:
-
         try:
             await status_message.delete()
         except Exception:
