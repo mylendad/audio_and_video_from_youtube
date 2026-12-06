@@ -1,8 +1,11 @@
 name: CD
 
-# Деплой в прод: бот живёт на 45.197.133.108 в DEPLOY_PATH.
-# Секреты уже лежат на сервере (.env, SSH-ключ storage, ssh_known_hosts,
-# www.youtube.com_cookies.txt) и НЕ перезаписываются этим workflow.
+# Деплой в прод: бот живёт на 94.242.59.69 в DEPLOY_PATH.
+# Все переменные приложения хранятся в GitHub Secrets (Settings → Secrets and
+# variables → Actions). На сервере остаются только файлы, которых нет в git:
+# www.youtube.com_cookies.txt, ssh_known_hosts и приватный ключ storage.
+# .env генерируется при каждом деплое из секретов, а TOKEN передаётся в
+# контейнер через environment в docker-compose.yml и в .env не пишется.
 on:
   push:
     branches: [ "main" ]
@@ -20,36 +23,125 @@ jobs:
     steps:
     - name: Deploy over SSH
       uses: appleboy/ssh-action@v1.0.3
+      env:
+        TOKEN: ${{ secrets.TOKEN }}
+        ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+        ADMIN_USER_ID: ${{ secrets.ADMIN_USER_ID }}
+        REQUIRED_CHANNELS: ${{ secrets.REQUIRED_CHANNELS }}
+        POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+        POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+        POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
+        DB_DSN: ${{ secrets.DB_DSN }}
+        REDIS_HOST: ${{ secrets.REDIS_HOST }}
+        REDIS_PORT: ${{ secrets.REDIS_PORT }}
+        GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+        STORAGE_HOST: ${{ secrets.STORAGE_HOST }}
+        STORAGE_PORT: ${{ secrets.STORAGE_PORT }}
+        STORAGE_USER: ${{ secrets.STORAGE_USER }}
+        STORAGE_PRIVATE_KEY_PATH: ${{ secrets.STORAGE_PRIVATE_KEY_PATH }}
+        STORAGE_KNOWN_HOSTS: ${{ secrets.STORAGE_KNOWN_HOSTS }}
+        STORAGE_KNOWN_HOSTS_PATH: ${{ secrets.STORAGE_KNOWN_HOSTS_PATH }}
+        STORAGE_PATH: ${{ secrets.STORAGE_PATH }}
+        STORAGE_PUBLIC_URL_PREFIX: ${{ secrets.STORAGE_PUBLIC_URL_PREFIX }}
+        STORAGE_UPLOAD_ENABLED: ${{ secrets.STORAGE_UPLOAD_ENABLED }}
+        SSH_KEY_HOST_PATH: ${{ secrets.SSH_KEY_HOST_PATH }}
+        BOT_API_URL: ${{ secrets.BOT_API_URL }}
+        TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+        TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
       with:
         host: ${{ secrets.SSH_HOST }}
         username: ${{ secrets.SSH_USER }}
         key: ${{ secrets.SSH_KEY }}
         port: ${{ secrets.SSH_PORT }}
+        envs: TOKEN,ADMIN_CHAT_ID,ADMIN_USER_ID,REQUIRED_CHANNELS,POSTGRES_USER,POSTGRES_PASSWORD,POSTGRES_DB,DB_DSN,REDIS_HOST,REDIS_PORT,GOOGLE_CLOUD_PROJECT,STORAGE_HOST,STORAGE_PORT,STORAGE_USER,STORAGE_PRIVATE_KEY_PATH,STORAGE_KNOWN_HOSTS,STORAGE_KNOWN_HOSTS_PATH,STORAGE_PATH,STORAGE_PUBLIC_URL_PREFIX,STORAGE_UPLOAD_ENABLED,SSH_KEY_HOST_PATH,BOT_API_URL,TELEGRAM_API_ID,TELEGRAM_API_HASH
         script_stop: true
         script: |
           set -euo pipefail
           cd "${{ secrets.DEPLOY_PATH }}"
 
-          echo "== Checking required server-side secrets are present =="
-          # Эти файлы в .gitignore и живут только на сервере. Без них бот не
-          # стартует (нет токенов/ключей/куки), поэтому лучше упасть до деплоя.
-          for f in .env ssh_known_hosts www.youtube.com_cookies.txt; do
-            if [ ! -e "$f" ]; then
-              echo "ERROR: missing $f in ${{ secrets.DEPLOY_PATH }} — aborting"
+          echo "== Validating secrets =="
+          # REQUIRED_CHANNELS может быть пустым намеренно — его не проверяем.
+          for name in TOKEN ADMIN_CHAT_ID ADMIN_USER_ID POSTGRES_USER \
+            POSTGRES_PASSWORD POSTGRES_DB DB_DSN REDIS_HOST REDIS_PORT \
+            STORAGE_HOST STORAGE_PORT STORAGE_USER STORAGE_PATH \
+            SSH_KEY_HOST_PATH TELEGRAM_API_ID TELEGRAM_API_HASH; do
+            if [ -z "$(printenv "$name" 2>/dev/null || true)" ]; then
+              echo "ERROR: GitHub secret $name is empty or missing"
               exit 1
             fi
           done
 
+          echo "== Checking server-side files =="
+          # Куки живут только на сервере (в .gitignore). Без них бот не стартует.
+          if [ ! -e www.youtube.com_cookies.txt ]; then
+            echo "ERROR: missing www.youtube.com_cookies.txt in ${{ secrets.DEPLOY_PATH }} — aborting"
+            exit 1
+          fi
+
+          # known_hosts должен лежать в каталоге деплоя; если секрет указывает на
+          # путь с другой машины — используем серверный файл.
+          if [ ! -e "${STORAGE_KNOWN_HOSTS_PATH:-}" ] && [ -e ./ssh_known_hosts ]; then
+            STORAGE_KNOWN_HOSTS_PATH="$PWD/ssh_known_hosts"
+          fi
+          if [ ! -e "${STORAGE_KNOWN_HOSTS_PATH:-}" ]; then
+            echo "ERROR: STORAGE_KNOWN_HOSTS_PATH=${STORAGE_KNOWN_HOSTS_PATH:-} not found on server"
+            exit 1
+          fi
+
+          # Приватный ключ storage: берём путь из секрета, а если его нет —
+          # ищем стандартные варианты в каталоге деплоя и ~/.ssh.
+          if [ ! -e "${SSH_KEY_HOST_PATH:-}" ]; then
+            for candidate in "$PWD/id_ed25519" "$PWD/bot_storage_ed25519" \
+              "$HOME/.ssh/id_ed25519" "$HOME/.ssh/bot_storage_ed25519"; do
+              if [ -e "$candidate" ]; then SSH_KEY_HOST_PATH="$candidate"; break; fi
+            done
+          fi
+          if [ ! -e "${SSH_KEY_HOST_PATH:-}" ]; then
+            echo "ERROR: storage SSH key not found; set SSH_KEY_HOST_PATH to the server path"
+            exit 1
+          fi
+
           echo "== Fetching and checking out main =="
-          # git reset --hard НЕ трогает untracked-файлы (.env, ключи, куки),
-          # поэтому секреты на сервере сохраняются.
           git fetch --prune origin main
           git checkout -B main origin/main
+
+          echo "== Writing .env from GitHub Secrets =="
+          # .env генерируется при каждом деплое. TOKEN сюда НЕ пишется: он
+          # передаётся в контейнер через environment в docker-compose.yml.
+          umask 077
+          rm -f .env
+          : > .env
+          env_line() { printf '%s=%s\n' "$1" "$2" >> .env; }
+          env_line ADMIN_CHAT_ID "$ADMIN_CHAT_ID"
+          env_line ADMIN_USER_ID "$ADMIN_USER_ID"
+          env_line REQUIRED_CHANNELS "${REQUIRED_CHANNELS:-}"
+          env_line POSTGRES_USER "$POSTGRES_USER"
+          env_line POSTGRES_PASSWORD "$POSTGRES_PASSWORD"
+          env_line POSTGRES_DB "$POSTGRES_DB"
+          env_line DB_DSN "$DB_DSN"
+          env_line REDIS_HOST "$REDIS_HOST"
+          env_line REDIS_PORT "$REDIS_PORT"
+          env_line GOOGLE_CLOUD_PROJECT "${GOOGLE_CLOUD_PROJECT:-}"
+          env_line STORAGE_HOST "$STORAGE_HOST"
+          env_line STORAGE_PORT "$STORAGE_PORT"
+          env_line STORAGE_USER "$STORAGE_USER"
+          env_line STORAGE_PRIVATE_KEY_PATH "$STORAGE_PRIVATE_KEY_PATH"
+          env_line STORAGE_KNOWN_HOSTS "$STORAGE_KNOWN_HOSTS"
+          env_line STORAGE_KNOWN_HOSTS_PATH "$STORAGE_KNOWN_HOSTS_PATH"
+          env_line STORAGE_PATH "$STORAGE_PATH"
+          env_line STORAGE_PUBLIC_URL_PREFIX "$STORAGE_PUBLIC_URL_PREFIX"
+          env_line STORAGE_UPLOAD_ENABLED "$STORAGE_UPLOAD_ENABLED"
+          env_line SSH_KEY_HOST_PATH "$SSH_KEY_HOST_PATH"
+          env_line BOT_API_URL "$BOT_API_URL"
+          env_line TELEGRAM_API_ID "$TELEGRAM_API_ID"
+          env_line TELEGRAM_API_HASH "$TELEGRAM_API_HASH"
 
           echo "== Deploying revision =="
           git --no-pager log --oneline -1
 
           echo "== Rebuilding and restarting stack =="
+          # TOKEN экспортирован из GitHub Secrets, compose подставит его в
+          # environment сервиса bot.
           docker compose up -d --build
 
           echo "== Pruning to respect the small disk =="

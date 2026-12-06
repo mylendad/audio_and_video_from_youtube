@@ -10,6 +10,9 @@ services:
       - telegram-bot-api
     env_file:
       - .env
+    environment:
+      # TOKEN приходит из GitHub Secrets при деплое (или из .env локально).
+      TOKEN: ${TOKEN:-}
     volumes:
       - ./www.youtube.com_cookies.txt:/app/www.youtube.com_cookies.txt
       - ${SSH_KEY_HOST_PATH}:/app/id_ed25519:ro
